@@ -29,15 +29,16 @@ UPDATE `BillingTransaction` bt
 JOIN `AppSubscription` s ON s.id = bt.subscriptionId
 JOIN `AppInstallation` i ON i.id = s.installationId
 SET bt.appId = i.appId, bt.storeId = i.storeId, bt.eligibleAmount = bt.amount, bt.verificationSource = 'PHASE1_LEGACY';
-ALTER TABLE `BillingTransaction`
-  MODIFY `appId` VARCHAR(30) NOT NULL,
-  MODIFY `storeId` VARCHAR(30) NOT NULL,
-  MODIFY `eligibleAmount` DECIMAL(18,2) NOT NULL,
-  MODIFY `verificationSource` VARCHAR(100) NOT NULL,
-  ADD INDEX `BillingTransaction_appId_storeId_paidAt_idx` (`appId`,`storeId`,`paidAt`),
-  ADD INDEX `BillingTransaction_verificationStatus_paidAt_idx` (`verificationStatus`,`paidAt`),
-  ADD CONSTRAINT `BillingTransaction_appId_fkey` FOREIGN KEY (`appId`) REFERENCES `ShopifyApp`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
-  ADD CONSTRAINT `BillingTransaction_storeId_fkey` FOREIGN KEY (`storeId`) REFERENCES `ShopifyStore`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+-- TiDB does not allow a column to be modified and referenced by another schema
+-- change in the same ALTER TABLE statement. Keep each schema change separate.
+ALTER TABLE `BillingTransaction` MODIFY `appId` VARCHAR(30) NOT NULL;
+ALTER TABLE `BillingTransaction` MODIFY `storeId` VARCHAR(30) NOT NULL;
+ALTER TABLE `BillingTransaction` MODIFY `eligibleAmount` DECIMAL(18,2) NOT NULL;
+ALTER TABLE `BillingTransaction` MODIFY `verificationSource` VARCHAR(100) NOT NULL;
+ALTER TABLE `BillingTransaction` ADD INDEX `BillingTransaction_appId_storeId_paidAt_idx` (`appId`,`storeId`,`paidAt`);
+ALTER TABLE `BillingTransaction` ADD INDEX `BillingTransaction_verificationStatus_paidAt_idx` (`verificationStatus`,`paidAt`);
+ALTER TABLE `BillingTransaction` ADD CONSTRAINT `BillingTransaction_appId_fkey` FOREIGN KEY (`appId`) REFERENCES `ShopifyApp`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE `BillingTransaction` ADD CONSTRAINT `BillingTransaction_storeId_fkey` FOREIGN KEY (`storeId`) REFERENCES `ShopifyStore`(`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE `Commission`
   MODIFY `status` ENUM('ESTIMATED','PENDING_VERIFICATION','VERIFIED','PENDING','AVAILABLE','ADJUSTED','PAID','REVERSED','VOID') NOT NULL DEFAULT 'PENDING',
@@ -47,7 +48,8 @@ ALTER TABLE `WalletLedger`
   MODIFY `type` ENUM('COMMISSION_CREDIT','COMMISSION_REVERSAL','WITHDRAWAL_RESERVE','WITHDRAWAL_DEBIT','WITHDRAWAL_RELEASE','ADJUSTMENT_CREDIT','ADJUSTMENT_DEBIT') NOT NULL,
   ADD COLUMN `idempotencyKey` VARCHAR(191) NULL;
 UPDATE `WalletLedger` SET `idempotencyKey` = CONCAT('legacy:', `id`) WHERE `idempotencyKey` IS NULL;
-ALTER TABLE `WalletLedger` MODIFY `idempotencyKey` VARCHAR(191) NOT NULL, ADD UNIQUE INDEX `WalletLedger_idempotencyKey_key` (`idempotencyKey`);
+ALTER TABLE `WalletLedger` MODIFY `idempotencyKey` VARCHAR(191) NOT NULL;
+ALTER TABLE `WalletLedger` ADD UNIQUE INDEX `WalletLedger_idempotencyKey_key` (`idempotencyKey`);
 ALTER TABLE `Withdrawal`
   MODIFY `status` ENUM('REQUESTED','PENDING','APPROVED','PROCESSING','PAID','REJECTED','FAILED','CANCELLED') NOT NULL DEFAULT 'REQUESTED',
   ADD COLUMN `upiId` VARCHAR(100) NULL,

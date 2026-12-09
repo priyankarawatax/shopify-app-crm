@@ -2,6 +2,7 @@ node_modules
 dist
 .netlify
 .playwright-mcp
+shopify-app-crm
 .env
 .env.*
 !.env.example
