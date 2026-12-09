@@ -1,0 +1,2 @@
+import { describe,expect,it } from 'vitest'; import { normalizeShopDomain } from '../netlify/functions/_shared/validation';
+describe('Shopify store normalization',()=>{it('normalizes full URLs',()=>expect(normalizeShopDomain('HTTPS://Demo-Store.myshopify.com/admin')).toBe('demo-store.myshopify.com'));it('adds the Shopify suffix',()=>expect(normalizeShopDomain('demo-store')).toBe('demo-store.myshopify.com'));it('rejects arbitrary domains',()=>expect(()=>normalizeShopDomain('example.com')).toThrow())});

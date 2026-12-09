@@ -1,0 +1,2 @@
+import { describe,expect,it } from 'vitest'; import { assertRole,assertStoreOwner } from '../netlify/functions/_shared/authorization';
+describe('authorization',()=>{it('blocks developers from admin operations',()=>expect(()=>assertRole('DEVELOPER',['ADMIN'])).toThrow(/permission/));it('allows admins',()=>expect(()=>assertRole('ADMIN',['ADMIN'])).not.toThrow());it('does not disclose another developer’s store',()=>expect(()=>assertStoreOwner('dev-a','dev-b')).toThrow(/not found/i))});

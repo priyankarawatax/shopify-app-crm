@@ -1,0 +1,3 @@
+import { randomUUID } from 'node:crypto'; import type { ReferralCrmConnector } from './client';
+export async function queueVerifiedPayment(crm:ReferralCrmConnector,input:{shopDomain:string;subscriptionId:string;transactionId:string;amount:string;eligibleAmount?:string;currency:string;paidAt:string;verificationSource:string;currentPeriodStart?:string;currentPeriodEnd?:string}) { await crm.queue({eventId:randomUUID(),eventType:'BILLING_PAYMENT_CONFIRMED',shopDomain:input.shopDomain,data:input}); }
+export async function queueVerifiedRefund(crm:ReferralCrmConnector,input:{shopDomain:string;subscriptionId:string;transactionId:string;refundedAmount:string}) { await crm.queue({eventId:randomUUID(),eventType:'BILLING_PAYMENT_REFUNDED',shopDomain:input.shopDomain,data:input}); }

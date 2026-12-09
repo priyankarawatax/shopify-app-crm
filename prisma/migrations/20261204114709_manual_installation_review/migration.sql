@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE `appinstallation` ADD COLUMN `rejectionReason` VARCHAR(500) NULL,
+    ADD COLUMN `reviewedAt` DATETIME(3) NULL,
+    ADD COLUMN `reviewedByUserId` VARCHAR(30) NULL,
+    MODIFY `status` ENUM('PENDING', 'UNKNOWN', 'ACTIVE', 'REJECTED', 'UNINSTALLED', 'SYNC_FAILED') NOT NULL DEFAULT 'UNKNOWN';
