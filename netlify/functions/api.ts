@@ -93,6 +93,7 @@ async function handler(request: Request) {
     const search = url.searchParams.get('search')?.trim();
     const action = url.searchParams.get('action')?.trim();
     const where: Prisma.AuditLogWhereInput = {
+      actor: { is: { role: 'DEVELOPER' } },
       ...(action && action !== 'ALL' ? { action } : {}),
       ...(search ? {
         OR: [
@@ -113,7 +114,7 @@ async function handler(request: Request) {
         take: pageSize,
       }),
       prisma.auditLog.count({ where }),
-      prisma.auditLog.findMany({ distinct: ['action'], select: { action: true }, orderBy: { action: 'asc' } }),
+      prisma.auditLog.findMany({ where: { actor: { is: { role: 'DEVELOPER' } } }, distinct: ['action'], select: { action: true }, orderBy: { action: 'asc' } }),
     ]);
     return json({ items, availableActions: availableActions.map(item => item.action), pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) } });
   }

@@ -96,7 +96,7 @@ export function ActivityLogs() {
   };
 
   return <>
-    <PageHeader title="Activity Logs" description="Review sign-ins, sign-outs, password changes and other important CRM activity." action={<ExcelButton onDownload={download} />} />
+    <PageHeader title="Developer Activity Logs" description="Review developer sign-ins, sign-outs, password changes and other CRM activity. Administrator activity is excluded." action={<ExcelButton onDownload={download} />} />
     <div className="card">
       <div className="flex flex-wrap gap-3 border-b p-4">
         <input className="field min-w-64 flex-1" placeholder="Search user, email, activity or IP address…" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} />
