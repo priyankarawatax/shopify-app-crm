@@ -37,7 +37,7 @@ async function login(request: Request) {
   if (user.status !== 'ACTIVE') throw new ApiError(403, 'This account is inactive. Contact an administrator.', 'ACCOUNT_INACTIVE');
   const session = await createSession(user.id, request);
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-  await audit(user.id, 'AUTH_LOGIN', 'User', user.id, request);
+  await audit(user.id, 'AUTH_LOGIN', 'User', user.id, request, { fullName: user.fullName, username: user.username, email: user.email, role: user.role });
   return json({ user: safeUser(user), csrfToken: session.csrfToken }, 200, { 'Set-Cookie': sessionCookie(session.token, session.expires) });
 }
 
@@ -73,17 +73,50 @@ async function handler(request: Request) {
   const auth = await getAuth(request);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) await requireCsrf(request, auth.session.csrfTokenHash);
   if (path === '/auth/me' && method === 'GET') return json({ user: safeUser(auth.user), csrfToken: await rotateCsrf(auth.session.id) });
-  if (path === '/auth/logout' && method === 'POST') { await prisma.session.delete({ where: { id: auth.session.id } }); await audit(auth.user.id, 'AUTH_LOGOUT', 'User', auth.user.id, request); return json({ ok: true }, 200, { 'Set-Cookie': clearSessionCookie() }); }
+  if (path === '/auth/logout' && method === 'POST') { await prisma.session.delete({ where: { id: auth.session.id } }); await audit(auth.user.id, 'AUTH_LOGOUT', 'User', auth.user.id, request, { fullName: auth.user.fullName, username: auth.user.username, email: auth.user.email, role: auth.user.role }); return json({ ok: true }, 200, { 'Set-Cookie': clearSessionCookie() }); }
   if (path === '/auth/change-password' && method === 'POST') {
     const input = await body<{ currentPassword: string; newPassword: string }>(request); passwordSchema.parse(input.newPassword);
     if (!await verifyPassword(auth.user.passwordHash, input.currentPassword)) throw new ApiError(422, 'Current password is incorrect.', 'INVALID_PASSWORD');
     const passwordHash = await hashPassword(input.newPassword);
     await prisma.$transaction([prisma.user.update({ where: { id: auth.user.id }, data: { passwordHash, mustChangePassword: false } }), prisma.session.deleteMany({ where: { userId: auth.user.id, id: { not: auth.session.id } } })]);
-    await audit(auth.user.id, 'PASSWORD_CHANGED', 'User', auth.user.id, request); return json({ ok: true });
+    await audit(auth.user.id, 'PASSWORD_CHANGED', 'User', auth.user.id, request, { fullName: auth.user.fullName, username: auth.user.username, email: auth.user.email, role: auth.user.role }); return json({ ok: true });
   }
   if (auth.user.mustChangePassword) throw new ApiError(403, 'Change your temporary password before continuing.', 'PASSWORD_CHANGE_REQUIRED');
   const phase2=await handlePhase2(request,path,method,auth);if(phase2)return phase2;
   if (path === '/dashboard' && method === 'GET') return json(await dashboard(auth.user.role, auth.user.developerProfile?.id));
+
+  if (path === '/admin/activity' && method === 'GET') {
+    await getAuth(request, ['ADMIN']);
+    const url = new URL(request.url);
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const pageSize = Math.min(50, Math.max(1, Number(url.searchParams.get('pageSize') || 10)));
+    const search = url.searchParams.get('search')?.trim();
+    const action = url.searchParams.get('action')?.trim();
+    const where: Prisma.AuditLogWhereInput = {
+      ...(action && action !== 'ALL' ? { action } : {}),
+      ...(search ? {
+        OR: [
+          { action: { contains: search } },
+          { entityType: { contains: search } },
+          { entityId: { contains: search } },
+          { ipAddress: { contains: search } },
+          { actor: { is: { OR: [{ fullName: { contains: search } }, { username: { contains: search } }, { email: { contains: search } }] } } },
+        ],
+      } : {}),
+    };
+    const [items, total, availableActions] = await Promise.all([
+      prisma.auditLog.findMany({
+        where,
+        include: { actor: { select: { id: true, fullName: true, username: true, email: true, role: true } } },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      prisma.auditLog.count({ where }),
+      prisma.auditLog.findMany({ distinct: ['action'], select: { action: true }, orderBy: { action: 'asc' } }),
+    ]);
+    return json({ items, availableActions: availableActions.map(item => item.action), pagination: { page, pageSize, total, pages: Math.ceil(total / pageSize) } });
+  }
 
   if (path === '/admin/developers' && method === 'GET') {
     await getAuth(request, ['ADMIN']); const u = new URL(request.url); const page = Math.max(1, Number(u.searchParams.get('page') || 1)); const pageSize = Math.min(50, Math.max(1, Number(u.searchParams.get('pageSize') || 10))); const search = u.searchParams.get('search')?.trim(); const status = u.searchParams.get('status') as AccountStatus | null;
