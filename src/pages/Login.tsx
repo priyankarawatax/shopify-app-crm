@@ -127,7 +127,7 @@ export function Login() {
             >
               Message me on LinkedIn
             </a>
-            <span className="block text-xs text-slate-500">For login help only—never share your password.</span>
+            <span className="block text-xs text-slate-500">never share your password.</span>
           </p>
           <div className="mt-5 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600">
             <Mail className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" aria-hidden="true" />
