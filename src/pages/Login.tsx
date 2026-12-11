@@ -117,6 +117,18 @@ export function Login() {
           <label className="label mt-4">Password</label>
           <input className="field" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
           <button className="btn-primary mt-6 w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+          <p className="mt-3 text-center text-sm text-slate-600">
+            Forgot password?{' '}
+            <a
+              className="font-semibold text-brand-600 underline underline-offset-4 hover:text-brand-700"
+              href="https://www.linkedin.com/in/priyanka-rawat-0a0490169/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Message me on LinkedIn
+            </a>
+            <span className="block text-xs text-slate-500">For login help only—never share your password.</span>
+          </p>
           <div className="mt-5 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600">
             <Mail className="mt-0.5 h-5 w-5 shrink-0 text-brand-600" aria-hidden="true" />
             <p>
