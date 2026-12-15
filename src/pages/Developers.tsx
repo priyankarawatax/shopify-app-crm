@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Eye, EyeOff, KeyRound, Trash2 } from 'lucide-react';
+import { Copy, EllipsisVertical, Eye, EyeOff, KeyRound, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiClientError } from '../lib/api';
 import { Badge, EmptyState, Modal, PageHeader, statusTone } from '../components/UI';
@@ -62,6 +62,7 @@ export function Developers() {
   const [temporaryPassword,setTemporaryPassword]=useState('');
   const [showPassword,setShowPassword]=useState(false);
   const [resetting,setResetting]=useState(false);
+  const [actionMenu,setActionMenu]=useState<{developerId:string;top:number;right:number}|null>(null);
   const [form, setForm] = useState({ ...blank });
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [formError, setFormError] = useState('');
@@ -73,6 +74,40 @@ export function Developers() {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search,page]);
+
+  useEffect(() => {
+    if (!actionMenu) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (!(event.target as HTMLElement).closest('[data-developer-actions]')) setActionMenu(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActionMenu(null);
+    };
+    const closeMenu = () => setActionMenu(null);
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('scroll', closeMenu, true);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('scroll', closeMenu, true);
+    };
+  }, [actionMenu]);
+
+  const toggleActionMenu = (event: React.MouseEvent<HTMLButtonElement>, developerId: string) => {
+    if (actionMenu?.developerId === developerId) {
+      setActionMenu(null);
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const menuHeight = 132;
+    const top = rect.bottom + menuHeight <= window.innerHeight - 8
+      ? rect.bottom + 6
+      : Math.max(8, rect.top - menuHeight - 6);
+    setActionMenu({ developerId, top, right: Math.max(8, window.innerWidth - rect.right) });
+  };
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -207,18 +242,35 @@ export function Developers() {
                     <td><Badge tone={statusTone(developer.user.status) as never}>{developer.user.status}</Badge></td>
                     <td>{new Date(developer.user.createdAt).toLocaleDateString()}</td>
                     <td className="pr-4 text-right">
-                      <div className="flex justify-end gap-2">
-                        <button className="btn-secondary" onClick={() => void toggle(developer)}>
-                          {developer.user.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
-                        </button>
-                        <button className="btn-secondary inline-flex items-center gap-2" onClick={()=>{setResetTarget(developer);setTemporaryPassword('');setShowPassword(false)}}><KeyRound size={15}/>Reset password</button>
+                      <div className="flex justify-end" data-developer-actions>
                         <button
-                          className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 font-medium text-red-700 transition hover:bg-red-50"
-                          onClick={() => setDeleteTarget(developer)}
+                          type="button"
+                          className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                          aria-label={`Actions for ${developer.user.fullName}`}
+                          aria-haspopup="menu"
+                          aria-expanded={actionMenu?.developerId === developer.id}
+                          onClick={(event) => toggleActionMenu(event, developer.id)}
                         >
-                          <Trash2 size={15} />
-                          Delete
+                          <EllipsisVertical size={18} />
                         </button>
+                        {actionMenu?.developerId === developer.id && (
+                          <div
+                            role="menu"
+                            aria-label={`Actions for ${developer.user.fullName}`}
+                            className="fixed z-50 w-48 overflow-hidden rounded-lg border border-slate-200 bg-white p-1 text-left shadow-lg"
+                            style={{ top: actionMenu.top, right: actionMenu.right }}
+                          >
+                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setActionMenu(null);void toggle(developer)}}>
+                              <Power size={15}/>{developer.user.status === 'ACTIVE' ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-slate-700 hover:bg-slate-50" onClick={()=>{setActionMenu(null);setResetTarget(developer);setTemporaryPassword('');setShowPassword(false)}}>
+                              <KeyRound size={15}/>Reset password
+                            </button>
+                            <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-red-700 hover:bg-red-50" onClick={()=>{setActionMenu(null);setDeleteTarget(developer)}}>
+                              <Trash2 size={15}/>Delete
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </td>
                   </tr>
