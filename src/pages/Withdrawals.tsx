@@ -2,15 +2,96 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { api, ApiClientError } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
-import { Badge, EmptyState, PageHeader, statusTone } from '../components/UI';
+import { Badge, EmptyState, Modal, PageHeader, statusTone } from '../components/UI';
 import { ExcelButton } from '../components/ExcelButton';
 import { dateValue, downloadExcel } from '../lib/excel';
 import { TablePagination } from '../components/TablePagination';
 
-type Withdrawal = { id: string; amount: string; currency: string; status: string; upiId?: string; payoutReference?: string; requestedAt: string; developer?: { user: { fullName: string; email: string } } };
+type Withdrawal = {
+  id: string;
+  amount: string;
+  currency: string;
+  status: string;
+  upiId?: string;
+  payoutReference?: string;
+  requestedAt: string;
+  developer?: { user: { fullName: string; email: string } };
+  paymentProof?: { uploadedAt: string } | null;
+};
 type Wallet = { balances: Record<string, number>; withdrawals: Withdrawal[] };
 
 const formatDate = (value: string) => new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(value));
+
+function PaymentProof({ withdrawal, onUpload }: {
+  withdrawal: Withdrawal;
+  onUpload: (proof: { uploadedAt: string }) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [image, setImage] = useState<string | null>(null);
+  const path = `/admin/withdrawals/${withdrawal.id}/proof`;
+
+  const upload = async (file: File) => {
+    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      toast.error('Choose a PNG or JPEG image up to 2 MB.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const preview = await createImageBitmap(file);
+      preview.close();
+      const proof = await api<{ uploadedAt: string }>(path, { method: 'POST', body: file });
+      onUpload(proof);
+      toast.success('Payment proof uploaded');
+    } catch (error) {
+      toast.error(error instanceof ApiClientError ? error.message : 'Unable to upload the image. Check the file and try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const view = async () => {
+    setBusy(true);
+    try {
+      const proof = await api<{ image: string }>(path);
+      setImage(proof.image);
+    } catch (error) {
+      toast.error(error instanceof ApiClientError ? error.message : 'Unable to load payment proof.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!withdrawal.paymentProof) {
+    return (
+      <label className="btn-secondary inline-flex cursor-pointer focus-within:ring-2 focus-within:ring-brand-600"
+        title="Admin only · PNG or JPEG up to 2 MB">
+        {busy ? 'Uploading…' : 'Upload proof'}
+        <input type="file" className="sr-only" accept="image/png,image/jpeg" disabled={busy}
+          onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file) void upload(file);
+          }}
+        />
+      </label>
+    );
+  }
+  return (
+    <>
+      <button className="btn-secondary" disabled={busy} onClick={() => void view()}>
+        {busy ? 'Loading…' : 'View proof'}
+      </button>
+      {image && (
+        <Modal title="Payment proof" onClose={() => setImage(null)}>
+          <p className="mb-3 text-left text-sm text-slate-600">
+            {withdrawal.developer?.user.fullName} · {withdrawal.amount} {withdrawal.currency} · {withdrawal.payoutReference}
+          </p>
+          <img className="w-full" src={image} alt="Payment transaction receipt" />
+        </Modal>
+      )}
+    </>
+  );
+}
 
 export function Withdrawals() {
   const { user } = useAuth();
@@ -87,6 +168,16 @@ export function Withdrawals() {
         <button className="btn-primary self-end" disabled={!maximum}>Request withdrawal</button>
       </form>
     </>}
-    <div className="card"><div className="flex flex-wrap gap-3 border-b p-4"><input className="field min-w-64 max-w-sm" placeholder="Search developer, UPI, currency..." value={search} onChange={event=>setSearch(event.target.value)}/><select className="field w-auto min-w-44" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="ALL">All statuses</option>{['REQUESTED','APPROVED','PROCESSING','PAID','REJECTED','FAILED','CANCELLED'].map(value=><option key={value}>{value}</option>)}</select></div>{filtered.length ? <><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-4">Requested</th>{admin && <th>Developer</th>}<th>Amount</th><th>Payout details</th><th>Status</th>{admin && <th></th>}</tr></thead><tbody>{rows.map(item => <tr className="border-t" key={item.id}><td className="p-4">{formatDate(item.requestedAt)}</td>{admin && <td>{item.developer?.user.fullName}<p className="text-xs text-slate-500">{item.developer?.user.email}</p></td>}<td>{item.amount} {item.currency}</td><td>{item.upiId ? item.upiId : <><span className="font-medium text-red-600">Missing UPI ID</span><p className="mt-1 max-w-48 text-xs text-slate-500">Reject this request and ask the developer to submit it again.</p></>}</td><td><Badge tone={statusTone(item.status) as never}>{item.status}</Badge></td>{admin && <td className="space-x-1 pr-4 text-right">{item.status === 'REQUESTED' && <button className="btn-primary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'approve')}>Approve</button>}{item.status === 'APPROVED' && <button className="btn-secondary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'processing')}>Processing</button>}{item.status === 'PROCESSING' && <button className="btn-primary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'mark-paid')}>Mark paid</button>}{['REQUESTED','APPROVED','PROCESSING'].includes(item.status) && <button className="btn-secondary" onClick={() => void action(item.id, 'reject')}>Reject</button>}</td>}</tr>)}</tbody></table></div><TablePagination page={page} pageSize={10} total={filtered.length} onPageChange={setPage}/></> : <EmptyState title="No withdrawals" text="No withdrawal records match the current search and status."/>}</div>
+    <div className="card"><div className="flex flex-wrap gap-3 border-b p-4"><input className="field min-w-64 max-w-sm" placeholder="Search developer, UPI, currency..." value={search} onChange={event=>setSearch(event.target.value)}/><select className="field w-auto min-w-44" value={statusFilter} onChange={event=>setStatusFilter(event.target.value)}><option value="ALL">All statuses</option>{['REQUESTED','APPROVED','PROCESSING','PAID','REJECTED','FAILED','CANCELLED'].map(value=><option key={value}>{value}</option>)}</select></div>{filtered.length ? <><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-4">Requested</th>{admin && <th>Developer</th>}<th>Amount</th><th>Payout details</th><th>Status</th>{admin && <th></th>}</tr></thead><tbody>{rows.map(item => <tr className="border-t" key={item.id}><td className="p-4">{formatDate(item.requestedAt)}</td>{admin && <td>{item.developer?.user.fullName}<p className="text-xs text-slate-500">{item.developer?.user.email}</p></td>}<td>{item.amount} {item.currency}</td><td>{item.upiId ? item.upiId : <><span className="font-medium text-red-600">Missing UPI ID</span><p className="mt-1 max-w-48 text-xs text-slate-500">Reject this request and ask the developer to submit it again.</p></>}</td><td><Badge tone={statusTone(item.status) as never}>{item.status}</Badge></td>{admin && <td className="space-x-1 pr-4 text-right">
+        {item.status === 'PAID' && (
+          <PaymentProof key={item.id} withdrawal={item} onUpload={paymentProof =>
+            setItems(current => current.map(w => w.id === item.id ? { ...w, paymentProof } : w))
+          } />
+        )}
+        {item.status === 'REQUESTED' && <button className="btn-primary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'approve')}>Approve</button>}
+        {item.status === 'APPROVED' && <button className="btn-secondary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'processing')}>Processing</button>}
+        {item.status === 'PROCESSING' && <button className="btn-primary" disabled={!item.upiId} title={!item.upiId ? 'UPI ID is required' : undefined} onClick={() => void action(item.id, 'mark-paid')}>Mark paid</button>}
+        {['REQUESTED','APPROVED','PROCESSING'].includes(item.status) && <button className="btn-secondary" onClick={() => void action(item.id, 'reject')}>Reject</button>}
+      </td>}</tr>)}</tbody></table></div><TablePagination page={page} pageSize={10} total={filtered.length} onPageChange={setPage}/></> : <EmptyState title="No withdrawals" text="No withdrawal records match the current search and status."/>}</div>
   </>;
 }

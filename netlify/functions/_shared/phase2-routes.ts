@@ -12,7 +12,13 @@ export async function handlePhase2(request:Request,path:string,method:string,aut
     '/admin/subscriptions':()=>prisma.appSubscription.findMany({include:{installation:{include:{app:true,store:true}}},orderBy:{updatedAt:'desc'},take:500}),
     '/admin/billing-transactions':()=>prisma.billingTransaction.findMany({include:{app:true,store:true,subscription:true},orderBy:{paidAt:'desc'},take:500}),
     '/admin/commissions':()=>prisma.commission.findMany({include:{developer:{include:{user:{select:{fullName:true}}}},billingTransaction:{include:{app:true,store:true,subscription:true}}},orderBy:{createdAt:'desc'},take:500}),
-    '/admin/withdrawals':()=>prisma.withdrawal.findMany({include:{developer:{include:{user:{select:{fullName:true,email:true}}}}},orderBy:{requestedAt:'desc'},take:500})
+    '/admin/withdrawals':()=>prisma.withdrawal.findMany({
+      include:{
+        developer:{include:{user:{select:{fullName:true,email:true}}}},
+        paymentProof:{select:{uploadedAt:true}},
+      },
+      orderBy:{requestedAt:'desc'},take:500,
+    })
   };
   if(adminLists[path]&&method==='GET'){await getAuth(request,['ADMIN']);return json({items:await adminLists[path]()});}
   const installationReview=path.match(/^\/admin\/installations\/([^/]+)$/);
@@ -44,6 +50,41 @@ export async function handlePhase2(request:Request,path:string,method:string,aut
     if(input.status==='APPROVED'&&result.backfilledCommissions)await releaseHeldCommissions(now);
     await audit(auth.user.id,`INSTALLATION_${input.status}`,'AppInstallation',result.item.id,request,{storeDomain:result.item.storeDomain,appId:result.item.appId,rejectionReason:input.status==='REJECTED'?rejectionReason:undefined,backfilledCommissions:result.backfilledCommissions});
     return json(result);
+  }
+  const proofRoute = path.match(/^\/admin\/withdrawals\/(\d+)\/proof$/);
+  if (proofRoute && (method === 'GET' || method === 'POST')) {
+    await getAuth(request, ['ADMIN']);
+    const withdrawalId = numericId(proofRoute[1]);
+    if (method === 'GET') {
+      const proof = await prisma.withdrawalProof.findUnique({ where: { withdrawalId } });
+      if (!proof) throw new ApiError(404, 'Payment proof not found.', 'NOT_FOUND');
+      return json({ image: `data:${proof.mimeType};base64,${Buffer.from(proof.image).toString('base64')}` });
+    }
+
+    const withdrawal = await prisma.withdrawal.findUnique({ where: { id: withdrawalId }, select: { status: true } });
+    if (!withdrawal) throw new ApiError(404, 'Withdrawal not found.', 'NOT_FOUND');
+    if (withdrawal.status !== 'PAID') {
+      throw new ApiError(409, 'Mark the withdrawal paid before uploading proof.', 'INVALID_WITHDRAWAL_STATUS');
+    }
+    const maxBytes = 2 * 1024 * 1024;
+    const tooLarge = new ApiError(413, 'Payment proof must be 2 MB or smaller.', 'PAYLOAD_TOO_LARGE');
+    if (Number(request.headers.get('content-length')) > maxBytes) throw tooLarge;
+    const image = Buffer.from(await request.arrayBuffer());
+    if (image.length > maxBytes) throw tooLarge;
+    const mimeType = request.headers.get('content-type');
+    const png = mimeType === 'image/png' && image.length >= 67 &&
+      image.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452' &&
+      image.subarray(-12).toString('hex') === '0000000049454e44ae426082';
+    const jpeg = mimeType === 'image/jpeg' && image.length > 4 &&
+      image.subarray(0, 3).toString('hex') === 'ffd8ff' && image.subarray(-2).toString('hex') === 'ffd9';
+    if (!png && !jpeg) throw new ApiError(422, 'Choose a valid PNG or JPEG image.', 'INVALID_IMAGE');
+
+    const proof = await prisma.withdrawalProof.create({
+      data: { withdrawalId, mimeType: png ? 'image/png' : 'image/jpeg', image },
+      select: { uploadedAt: true },
+    });
+    await audit(auth.user.id, 'WITHDRAWAL_PROOF_UPLOADED', 'Withdrawal', withdrawalId, request);
+    return json(proof, 201);
   }
   const withdrawalAction=path.match(/^\/admin\/withdrawals\/([^/]+)\/(approve|reject|processing|mark-paid)$/);
   if(withdrawalAction&&method==='POST'){

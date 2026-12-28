@@ -358,8 +358,17 @@ model Withdrawal {
   updatedAt       DateTime         @updatedAt
   developer       DeveloperProfile @relation(fields: [developerId], references: [id], onDelete: Restrict)
   walletEntries   WalletLedger[]
+  paymentProof    WithdrawalProof?
 
   @@index([developerId, status, requestedAt])
+}
+
+model WithdrawalProof {
+  withdrawalId BigInt     @id @db.UnsignedBigInt
+  mimeType     String     @db.VarChar(16)
+  image        Bytes      @db.MediumBlob
+  uploadedAt   DateTime   @default(now())
+  withdrawal   Withdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
 }
 
 model AuditLog {
