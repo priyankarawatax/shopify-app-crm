@@ -71,7 +71,8 @@ export async function reviewInstallation(request: Request, id: bigint, actorUser
     if (!rejected && (!existing.app.isActive || existing.store.referral?.status !== 'APPROVED')) {
       throw new ApiError(409, 'An active app and approved store referral are required.', 'INELIGIBLE_INSTALLATION');
     }
-    const item = await tx.appInstallation.update({
+    // The review already loaded the app and store. Avoid fetching both relations again.
+    const updated = await tx.appInstallation.update({
       where: { id, status: existing.status, updatedAt: existing.updatedAt },
       data: recording ? { lastVerifiedAt: now } : {
         status: rejected ? 'REJECTED' : 'ACTIVE', reviewedAt: now, reviewedByUserId: actorUserId,
@@ -79,24 +80,30 @@ export async function reviewInstallation(request: Request, id: bigint, actorUser
         installedAt: rejected ? existing.installedAt : existing.installedAt ?? now,
         lastVerifiedAt: rejected ? existing.lastVerifiedAt : now, syncError: null,
       },
-      include: { app: true, store: true },
     });
-    let backfilledCommissions = 0;
+    const item = { ...updated, app: existing.app, store: existing.store };
+    const commissionIds: bigint[] = [];
     let paymentId: bigint | undefined;
     if (!rejected) {
-      if (input.payment) paymentId = (await recordPayment(tx, item, input.payment, now)).id;
-      const transactions = await tx.billingTransaction.findMany({
+      // Only a first approval needs to backfill previously verified charges.
+      const transactions = recording ? [] : await tx.billingTransaction.findMany({
         where: {
-          id: recording ? paymentId : undefined,
-          storeDomain: item.storeDomain, appId: item.appId, verificationStatus: 'VERIFIED', paidAt: { not: null },
+          storeDomain: item.storeDomain, appId: item.appId, verificationStatus: 'VERIFIED',
+          paidAt: { not: null },
         },
-        include: { commission: true },
+        include: { commission: { select: { id: true } } },
       });
+      if (input.payment) {
+        const payment = await recordPayment(tx, item, input.payment, now);
+        paymentId = payment.id;
+        transactions.push({ ...payment, commission: null });
+      }
       if (!transactions.length) throw new ApiError(422, 'Enter the confirmed payment amount and date to approve.', 'PAYMENT_REQUIRED');
       for (const transaction of transactions) {
         if (transaction.commission || !transaction.paidAt) continue;
         const paidAt = transaction.paidAt;
-        await tx.commission.create({
+        const commission = await tx.commission.create({
+          select: { id: true },
           data: {
             developerId: item.store.developerId, billingTransactionId: transaction.id,
             eligibleAmount: transaction.eligibleAmount, percentage: item.app.defaultCommissionPercentage,
@@ -106,7 +113,7 @@ export async function reviewInstallation(request: Request, id: bigint, actorUser
             holdUntil: new Date(paidAt.getTime() + item.app.payoutHoldDays * 86400000),
           },
         });
-        backfilledCommissions++;
+        commissionIds.push(commission.id);
       }
     }
     await tx.auditLog.create({
@@ -115,19 +122,34 @@ export async function reviewInstallation(request: Request, id: bigint, actorUser
         entityType: 'AppInstallation', entityId: id.toString(),
         ipAddress: request.headers.get('x-nf-client-connection-ip')?.slice(0, 64),
         metadata: {
-          storeDomain: item.storeDomain, appId: item.appId.toString(), backfilledCommissions,
+          storeDomain: item.storeDomain, appId: item.appId.toString(), backfilledCommissions: commissionIds.length,
           ...(rejected ? { rejectionReason: input.rejectionReason } : {}),
           ...(!rejected && input.payment ? { paymentId: paymentId?.toString(), payment: input.payment } : {}),
         },
       },
     });
-    return { item, backfilledCommissions };
-  }).catch(error => {
+    return { item, commissionIds };
+  }, { maxWait: 5000, timeout: 20000 }).catch(error => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2002', 'P2025', 'P2034'].includes(error.code)) {
       throw new ApiError(409, 'This review or payment has already changed. Refresh the list before retrying.', 'REVIEW_CONFLICT');
     }
-    throw error;
+    if (error instanceof ApiError) throw error;
+    const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : 'REVIEW_FAILED';
+    console.error('Installation review failed', { installationId: id.toString(), code, error });
+    if (code === 'P2028') {
+      throw new ApiError(503, 'The database transaction closed before the payment could be confirmed. Check Latest payment before retrying.', code);
+    }
+    throw new ApiError(503, `Unable to confirm the save (${code}). Refresh Installation Reviews and check Latest payment before retrying.`, code);
   });
-  if (result.backfilledCommissions) await releaseHeldCommissions(now);
-  return json(result);
+  let releasePending = false;
+  if (result.commissionIds.length) {
+    try {
+      await releaseHeldCommissions(now, result.commissionIds);
+    } catch (error) {
+      // The payment is committed. Scheduled reconciliation can retry the wallet credit.
+      console.error('Commission release failed after installation review', { installationId: id.toString(), error });
+      releasePending = true;
+    }
+  }
+  return json({ item: result.item, backfilledCommissions: result.commissionIds.length, releasePending });
 }

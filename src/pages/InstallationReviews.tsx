@@ -100,15 +100,23 @@ export function InstallationReviews() {
     if (target === 'REJECTED' && !rejectionReason) return;
     setBusyId(item.id);
     try {
-      const result = await api<{ backfilledCommissions: number }>(`/admin/installations/${item.id}`, {
+      const result = await api<{ backfilledCommissions: number; releasePending: boolean }>(`/admin/installations/${item.id}`, {
         method: 'PATCH', body: JSON.stringify({ status: target, rejectionReason, payment }),
       });
       setSelected(null);
-      toast.success(target === 'REJECTED' ? 'Installation rejected' :
-        result.backfilledCommissions ? 'Payment verified and commission recorded' : 'Installation approved');
+      if (result.releasePending) {
+        toast.warning('Payment and commission saved. Wallet release will be retried during the next scheduled sync.');
+      } else {
+        toast.success(target === 'REJECTED' ? 'Installation rejected' :
+          result.backfilledCommissions ? 'Payment verified and commission recorded' : 'Installation approved');
+      }
       await load();
     } catch (error) {
-      toast.error(error instanceof ApiClientError ? error.message : 'Unable to review installation');
+      toast.error(error instanceof ApiClientError ? error.message : 'Check Latest payment before retrying.');
+      if (!(error instanceof ApiClientError) || error.status >= 500) {
+        setSelected(null);
+        await load();
+      }
     } finally {
       setBusyId(null);
     }

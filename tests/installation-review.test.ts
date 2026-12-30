@@ -32,11 +32,9 @@ describe('manual payment confirmation', () => {
     tx.appInstallation.findUnique.mockResolvedValue(installation);
     tx.appInstallation.update.mockResolvedValue(installation);
     tx.appSubscription.upsert.mockResolvedValue({ id: 10n });
-    tx.billingTransaction.create.mockImplementation(({ data }) => {
-      const row = { ...data, id: 22n, commission: null };
-      tx.billingTransaction.findMany.mockResolvedValue([row]);
-      return row;
-    });
+    tx.commission.create.mockResolvedValue({ id: 31n });
+    tx.billingTransaction.findMany.mockResolvedValue([]);
+    tx.billingTransaction.create.mockImplementation(({ data }) => ({ ...data, id: 22n }));
   });
 
   it.each(['APPROVED', 'RECORD_PAYMENT'])('calculates a $2 commission for %s', async status => {
@@ -44,6 +42,8 @@ describe('manual payment confirmation', () => {
       tx.appInstallation.findUnique.mockResolvedValue({ ...installation, status: 'ACTIVE', reviewedAt: new Date() });
     }
     const response = await review(status, { payment });
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 5000, timeout: 20000 });
+    if (status === 'RECORD_PAYMENT') expect(tx.billingTransaction.findMany).not.toHaveBeenCalled();
     expect((await response.json()).backfilledCommissions).toBe(1);
     expect(tx.appSubscription.upsert.mock.calls[0][0].create.status).toBe('ACTIVE_PAID');
     expect(tx.billingTransaction.create.mock.calls[0][0].data).toMatchObject({
@@ -55,7 +55,17 @@ describe('manual payment confirmation', () => {
       developerId: 7n, billingTransactionId: 22n, status: 'VERIFIED',
       holdUntil: new Date('2026-01-28'), commissionMonth: new Date('2025-12-01'),
     });
-    expect(releaseHeldCommissions).toHaveBeenCalledOnce();
+    expect(releaseHeldCommissions).toHaveBeenCalledWith(expect.any(Date), [31n]);
+  });
+
+  it('reports the saved payment when wallet release fails after commit', async () => {
+    vi.mocked(releaseHeldCommissions).mockRejectedValueOnce(new Error('Wallet unavailable'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = await review('APPROVED', { payment });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ backfilledCommissions: 1, releasePending: true });
+    expect(tx.billingTransaction.create).toHaveBeenCalledOnce();
+    log.mockRestore();
   });
 
   it('uses a previously verified payment without duplicating the transaction', async () => {
@@ -65,6 +75,18 @@ describe('manual payment confirmation', () => {
     await review('APPROVED');
     expect(tx.billingTransaction.create).not.toHaveBeenCalled();
     expect(tx.commission.create).toHaveBeenCalledOnce();
+  });
+
+  it('reports a closed transaction and never releases a commission from a failed save', async () => {
+    tx.appInstallation.findUnique.mockResolvedValue({ ...installation, status: 'ACTIVE', reviewedAt: new Date() });
+    tx.billingTransaction.create.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Transaction already closed', {
+      code: 'P2028', clientVersion: '6.19.0',
+    }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(review('RECORD_PAYMENT', { payment })).rejects.toMatchObject({ status: 503, code: 'P2028' });
+    expect(tx.commission.create).not.toHaveBeenCalled();
+    expect(releaseHeldCommissions).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 
   it('rejects duplicate and invalid payments and keeps rejection free of billing records', async () => {

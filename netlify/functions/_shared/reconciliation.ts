@@ -20,8 +20,14 @@ export function parseReconciliationPage(value: unknown) {
   return page;
 }
 
-export async function releaseHeldCommissions(now = new Date()) {
-  const eligible = await prisma.commission.findMany({ where: { status: 'VERIFIED', holdUntil: { lte: now }, billingTransaction: { verificationStatus: 'VERIFIED' } }, take: 200 });
+export async function releaseHeldCommissions(now = new Date(), commissionIds?: bigint[]) {
+  const eligible = await prisma.commission.findMany({
+    where: {
+      ...(commissionIds ? { id: { in: commissionIds } } : {}),
+      status: 'VERIFIED', holdUntil: { lte: now }, billingTransaction: { verificationStatus: 'VERIFIED' },
+    },
+    take: 200,
+  });
   let released = 0;
   for (const commission of eligible) {
     await prisma.$transaction(async tx => {
