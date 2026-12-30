@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { Pencil } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { api, ApiClientError } from '../lib/api';
 import { Badge, EmptyState, Modal, PageHeader, statusTone } from '../components/UI';
@@ -44,6 +45,9 @@ export function Stores() {
   const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 10, total: 0, pages: 0 });
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [editingStore, setEditingStore] = useState<StoreItem | null>(null);
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [domainError, setDomainError] = useState('');
   const [form, setForm] = useState({ shopDomain: '', displayName: '', notes: '' });
 
   const load = async (targetPage = page) => {
@@ -68,6 +72,29 @@ export function Stores() {
     // load changes whenever the selected page, size, or portal role changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [admin, page, pageSize, search]);
+
+  const updateDomain = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!editingStore || savingDomain) return;
+    const shopDomain = String(new FormData(event.currentTarget).get('shopDomain')).trim();
+    setDomainError('');
+    setSavingDomain(true);
+    try {
+      const updated = await api<{ shopDomain: string }>(`/admin/stores/${editingStore.id}/domain`, {
+        method: 'PATCH',
+        body: JSON.stringify({ currentDomain: editingStore.shopDomain, shopDomain }),
+      });
+      setEditingStore(null);
+      toast.success(`Store domain updated to ${updated.shopDomain}`);
+      await load();
+    } catch (error) {
+      setDomainError(error instanceof ApiClientError
+        ? error.details?.shopDomain?.[0] || error.message
+        : 'Unable to update the store domain.');
+    } finally {
+      setSavingDomain(false);
+    }
+  };
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -115,7 +142,20 @@ export function Stores() {
                     <tr className="border-t" key={store.id}>
                       <td className="p-4">
                         <p className="font-semibold">{store.displayName || store.shopDomain}</p>
-                        <p className="text-xs text-slate-500">{store.shopDomain}</p>
+                        {store.displayName && <p className="text-xs text-slate-500">{store.shopDomain}</p>}
+                        {admin && (
+                          <button
+                            type="button"
+                            className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline"
+                            aria-label={`Edit domain for ${store.shopDomain}`}
+                            onClick={() => {
+                              setDomainError('');
+                              setEditingStore(store);
+                            }}
+                          >
+                            <Pencil size={13} aria-hidden="true" /> Edit domain
+                          </button>
+                        )}
                       </td>
                       {admin && (
                         <td>
@@ -203,6 +243,43 @@ export function Stores() {
           />
         )}
       </div>
+
+      {admin && editingStore && (
+        <Modal title="Edit store domain" onClose={() => !savingDomain && setEditingStore(null)}>
+          <form className="space-y-4" onSubmit={updateDomain}>
+            <div className="text-sm text-slate-600">
+              <p>{editingStore.developer?.user.fullName}</p>
+              <p className="break-all">Current domain: <strong>{editingStore.shopDomain}</strong></p>
+            </div>
+            <label className="block">
+              <span className="label">New Shopify domain</span>
+              <input
+                autoFocus
+                name="shopDomain"
+                className="field"
+                placeholder="your-store.myshopify.com"
+                autoComplete="off"
+                disabled={savingDomain}
+                maxLength={300}
+                required
+                onChange={() => setDomainError('')}
+              />
+              <span className="mt-1 block text-xs text-slate-500">
+                Enter the permanent .myshopify.com domain for this same store.
+                Its referral, installations and billing records will follow the new domain.
+              </span>
+            </label>
+            {domainError && <p role="alert" className="text-sm text-red-700">{domainError}</p>}
+            <div className="flex justify-end gap-3">
+              <button type="button" className="btn-secondary" disabled={savingDomain}
+                onClick={() => setEditingStore(null)}>Cancel</button>
+              <button className="btn-primary" disabled={savingDomain}>
+                {savingDomain ? 'Saving…' : 'Save domain'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
       {open && (
         <Modal title="Register Shopify store" onClose={() => setOpen(false)}>

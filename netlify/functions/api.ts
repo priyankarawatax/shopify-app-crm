@@ -1,8 +1,8 @@
-import type { AccountStatus, Prisma, UserRole } from '@prisma/client';
+import { Prisma, type AccountStatus, type UserRole } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { prisma } from './_shared/db';
 import { ApiError, body, handleError, json, requireSameOrigin } from './_shared/http';
-import { appSchema, developerSchema, developerUpdateSchema, loginSchema, normalizeShopDomain, passwordSchema, referralReviewSchema, storeSchema } from './_shared/validation';
+import { appSchema, developerSchema, developerUpdateSchema, loginSchema, normalizeShopDomain, passwordSchema, referralReviewSchema, storeDomainUpdateSchema, storeSchema } from './_shared/validation';
 import { audit, clearSessionCookie, createSession, getAuth, hashPassword, requireCsrf, rotateCsrf, sessionCookie, verifyPassword } from './_shared/auth';
 import { decryptSecret, verifyIntegrationSignature } from './_shared/integration-security';
 import { integrationEventSchema, isAcceptedStoredEventType } from './_shared/integration-types';
@@ -179,6 +179,43 @@ async function handler(request: Request) {
     await audit(auth.user.id, 'PASSWORD_RESET', 'User', resetMatch[1], request); return json({ ok: true });
   }
   if (path === '/admin/stores' && method === 'GET') { await getAuth(request, ['ADMIN']); const u=new URL(request.url);const page=Math.max(1,Number(u.searchParams.get('page')||1));const pageSize=Math.min(50,Math.max(1,Number(u.searchParams.get('pageSize')||10)));const search=u.searchParams.get('search')?.trim();const where:Prisma.ShopifyStoreWhereInput=search?{OR:[{shopDomain:{contains:search}},{displayName:{contains:search}},{developer:{user:{OR:[{fullName:{contains:search}},{username:{contains:search}}]}}}]}:{};const [items,total]=await Promise.all([prisma.shopifyStore.findMany({where, include: { referral: true, developer: { include: { user: { select: { fullName: true, username: true } } } }, installations: { include: { app: { select: { name: true } }, subscriptions: { orderBy: { updatedAt: 'desc' }, take: 1 } } }, _count: { select: { installations: true } } }, orderBy: { createdAt: 'desc' },skip:(page-1)*pageSize,take:pageSize }),prisma.shopifyStore.count({where})]);return json({items,pagination:{page,pageSize,total,pages:Math.ceil(total/pageSize)}}); }
+  const storeDomainMatch = path.match(/^\/admin\/stores\/(\d+)\/domain$/);
+  if (storeDomainMatch && method === 'PATCH') {
+    await getAuth(request, ['ADMIN']);
+    const id = numericId(storeDomainMatch[1]);
+    const { currentDomain, shopDomain } = storeDomainUpdateSchema.parse(await body(request));
+    if (currentDomain === shopDomain) {
+      throw new ApiError(422, 'Enter a different Shopify domain.', 'UNCHANGED_DOMAIN');
+    }
+    try {
+      await prisma.$transaction(async tx => {
+        // ON UPDATE CASCADE keeps the referral, installations and billing transactions linked.
+        const { count } = await tx.shopifyStore.updateMany({
+          where: { id, shopDomain: currentDomain },
+          data: { shopDomain },
+        });
+        if (!count) {
+          throw new ApiError(409, 'This store has changed. Refresh the list and try again.', 'STALE_STORE');
+        }
+        await tx.auditLog.create({
+          data: {
+            actorUserId: auth.user.id,
+            action: 'STORE_DOMAIN_UPDATED',
+            entityType: 'ShopifyStore',
+            entityId: id.toString(),
+            ipAddress: request.headers.get('x-nf-client-connection-ip')?.slice(0, 64),
+            metadata: { previousDomain: currentDomain, shopDomain },
+          },
+        });
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ApiError(409, 'This domain is already registered to a store.', 'STORE_ALREADY_CLAIMED');
+      }
+      throw error;
+    }
+    return json({ shopDomain });
+  }
   if (path === '/admin/referrals' && method === 'GET') { await getAuth(request, ['ADMIN']); return json({ items: await prisma.referral.findMany({ include: { store: true, developer: { include: { user: { select: { fullName: true, username: true } } } }, reviewedBy: { select: { fullName: true } } }, orderBy: { createdAt: 'desc' } }) }); }
   const referralMatch = path.match(/^\/admin\/referrals\/([^/]+)$/);
   if (referralMatch && method === 'PATCH') { await getAuth(request, ['ADMIN']); const input = referralReviewSchema.parse(await body(request)); const item = await prisma.referral.update({ where: { id: numericId(referralMatch[1]) }, data: { status: input.status, rejectionReason: input.status === 'REJECTED' ? input.rejectionReason : null, reviewedById: auth.user.id, reviewedAt: new Date(), attributionEffectiveAt: input.status === 'APPROVED' ? new Date() : null } }); await audit(auth.user.id, `REFERRAL_${input.status}`, 'Referral', item.id, request); return json({ item }); }

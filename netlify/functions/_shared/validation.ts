@@ -16,3 +16,18 @@ export function normalizeShopDomain(input: string) {
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(value)) throw new Error('Enter a valid .myshopify.com store domain.');
   return value;
 }
+
+export const storeDomainUpdateSchema = z.object({
+  currentDomain: z.string().min(1).max(191),
+  shopDomain: storeSchema.shape.shopDomain.transform((input, ctx) => {
+    try {
+      const domain = normalizeShopDomain(input);
+      const label = domain.split('.')[0];
+      if (label.length <= 63 && !label.endsWith('-')) return domain;
+    } catch {
+      // Report invalid input through the same field as an invalid hostname.
+    }
+    ctx.addIssue({ code: 'custom', message: 'Enter a valid .myshopify.com store domain.' });
+    return z.NEVER;
+  }),
+}).strict();

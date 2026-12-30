@@ -37,6 +37,7 @@ const actionLabels: Record<string, string> = {
   DEVELOPER_UPDATED: 'Developer updated',
   DEVELOPER_DELETED: 'Developer deleted',
   STORE_REGISTERED: 'Store registered',
+  STORE_DOMAIN_UPDATED: 'Store domain updated',
   APP_CREATED: 'App created',
   APP_UPDATED: 'App updated',
   INSTALLATION_APPROVED: 'Installation approved',
