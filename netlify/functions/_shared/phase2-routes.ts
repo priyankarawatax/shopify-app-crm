@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'; import { Prisma, type WithdrawalStatus } from '@prisma/client'; import { prisma } from './db'; import { ApiError, body, json } from './http'; import { audit, getAuth } from './auth'; import { calculateCommission } from './commission'; import { encryptSecret } from './integration-security'; import { releaseHeldCommissions, runReconciliation } from './reconciliation';
+import { randomBytes } from 'node:crypto'; import { Prisma, type WithdrawalStatus } from '@prisma/client'; import { prisma } from './db'; import { ApiError, body, json } from './http'; import { audit, getAuth } from './auth'; import { reviewInstallation } from './installation-review'; import { encryptSecret } from './integration-security'; import { runReconciliation } from './reconciliation';
 type Auth = Awaited<ReturnType<typeof getAuth>>;
 const numericId=(value:string)=>{try{return BigInt(value)}catch{throw new ApiError(422,'A valid numeric ID is required.','INVALID_ID')}};
 export async function handlePhase2(request:Request,path:string,method:string,auth:Auth):Promise<Response|null>{
@@ -8,7 +8,18 @@ export async function handlePhase2(request:Request,path:string,method:string,aut
   if(credentialMatch&&method==='POST'){await getAuth(request,['ADMIN']);const appId=numericId(credentialMatch[1]);const app=await prisma.shopifyApp.findUnique({where:{id:appId},select:{id:true,isActive:true}});if(!app)throw new ApiError(404,'Shopify app was not found.','APP_NOT_FOUND');if(!app.isActive)throw new ApiError(409,'Activate the Shopify app before generating credentials.','APP_INACTIVE');const input=await body<{keyId?:string;secret?:string;expiresAt?:string}>(request);const secret=input.secret||randomBytes(32).toString('base64url');const keyId=input.keyId||`key-${Date.now()}-${randomBytes(4).toString('hex')}`;await prisma.integrationCredential.create({data:{appId,keyId,encryptedSecret:encryptSecret(secret),expiresAt:input.expiresAt?new Date(input.expiresAt):null}});await audit(auth.user.id,'INTEGRATION_CREDENTIAL_CREATED','ShopifyApp',appId,request,{keyId});return json({appId,keyId,secret,warning:'Copy this secret now. It will not be shown again.'},201);}
   if(path==='/admin/integrations/sync'&&method==='POST'){await getAuth(request,['ADMIN']);const input=await body<{appId?:string}>(request);const job=await runReconciliation('MANUAL',input.appId);await audit(auth.user.id,'MANUAL_SYNC_STARTED','SyncJob',job.id,request,{appId:input.appId});return json({job},202);}
   const adminLists:Record<string,()=>Promise<unknown>>={
-    '/admin/installations':()=>prisma.appInstallation.findMany({include:{app:true,store:{include:{developer:{include:{user:{select:{fullName:true,username:true,email:true}}}}}}},orderBy:{updatedAt:'desc'},take:500}),
+    '/admin/installations':()=>prisma.appInstallation.findMany({
+      include:{
+        app:true,
+        store:{include:{developer:{include:{user:{select:{fullName:true,username:true,email:true}}}}}},
+        subscriptions:{select:{transactions:{
+          where:{verificationStatus:'VERIFIED',paidAt:{not:null}},
+          select:{paidAt:true,amount:true,currency:true,verificationSource:true},
+          orderBy:{paidAt:'desc'},take:1,
+        }}},
+      },
+      orderBy:{updatedAt:'desc'},take:500,
+    }),
     '/admin/subscriptions':()=>prisma.appSubscription.findMany({include:{installation:{include:{app:true,store:true}}},orderBy:{updatedAt:'desc'},take:500}),
     '/admin/billing-transactions':()=>prisma.billingTransaction.findMany({include:{app:true,store:true,subscription:true},orderBy:{paidAt:'desc'},take:500}),
     '/admin/commissions':()=>prisma.commission.findMany({include:{developer:{include:{user:{select:{fullName:true}}}},billingTransaction:{include:{app:true,store:true,subscription:true}}},orderBy:{createdAt:'desc'},take:500}),
@@ -21,35 +32,10 @@ export async function handlePhase2(request:Request,path:string,method:string,aut
     })
   };
   if(adminLists[path]&&method==='GET'){await getAuth(request,['ADMIN']);return json({items:await adminLists[path]()});}
-  const installationReview=path.match(/^\/admin\/installations\/([^/]+)$/);
-  if(installationReview&&method==='PATCH'){
-    await getAuth(request,['ADMIN']);
-    const input=await body<{status?:'APPROVED'|'REJECTED';rejectionReason?:string}>(request);
-    if(!input.status||!['APPROVED','REJECTED'].includes(input.status))throw new ApiError(422,'Choose APPROVED or REJECTED.','VALIDATION_ERROR');
-    const rejectionReason=input.rejectionReason?.trim();
-    if(input.status==='REJECTED'&&!rejectionReason)throw new ApiError(422,'A rejection reason is required.','VALIDATION_ERROR');
-    const existing=await prisma.appInstallation.findUnique({where:{id:numericId(installationReview[1])},include:{store:true,app:true}});
-    if(!existing)throw new ApiError(404,'Installation claim was not found.','NOT_FOUND');
-    if(existing.status!=='PENDING')throw new ApiError(409,'Only pending installation claims can be reviewed.','INVALID_INSTALLATION_STATUS');
-    const now=new Date();
-    const result=await prisma.$transaction(async tx=>{
-      const item=await tx.appInstallation.update({where:{id:existing.id},data:{status:input.status==='APPROVED'?'ACTIVE':'REJECTED',reviewedAt:now,reviewedByUserId:auth.user.id,rejectionReason:input.status==='REJECTED'?rejectionReason:null,installedAt:input.status==='APPROVED'?(existing.installedAt??now):existing.installedAt,lastVerifiedAt:input.status==='APPROVED'?now:existing.lastVerifiedAt,syncError:null},include:{app:true,store:true}});
-      let backfilledCommissions=0;
-      if(input.status==='APPROVED'){
-        const transactions=await tx.billingTransaction.findMany({where:{storeDomain:item.storeDomain,appId:item.appId,verificationStatus:'VERIFIED'},include:{commission:true}});
-        for(const transaction of transactions){
-          if(transaction.commission||!transaction.paidAt)continue;
-          const amount=calculateCommission(transaction.eligibleAmount,item.app.defaultCommissionPercentage);
-          const holdUntil=new Date(transaction.paidAt.getTime()+item.app.payoutHoldDays*86400000);
-          await tx.commission.create({data:{developerId:item.store.developerId,billingTransactionId:transaction.id,eligibleAmount:transaction.eligibleAmount,percentage:item.app.defaultCommissionPercentage,amount,currency:transaction.currency,status:'VERIFIED',commissionMonth:new Date(Date.UTC(transaction.paidAt.getUTCFullYear(),transaction.paidAt.getUTCMonth(),1)),holdUntil}});
-          backfilledCommissions++;
-        }
-      }
-      return {item,backfilledCommissions};
-    });
-    if(input.status==='APPROVED'&&result.backfilledCommissions)await releaseHeldCommissions(now);
-    await audit(auth.user.id,`INSTALLATION_${input.status}`,'AppInstallation',result.item.id,request,{storeDomain:result.item.storeDomain,appId:result.item.appId,rejectionReason:input.status==='REJECTED'?rejectionReason:undefined,backfilledCommissions:result.backfilledCommissions});
-    return json(result);
+  const installationReview = path.match(/^\/admin\/installations\/(\d+)$/);
+  if (installationReview && method === 'PATCH') {
+    await getAuth(request, ['ADMIN']);
+    return reviewInstallation(request, numericId(installationReview[1]), auth.user.id);
   }
   const proofRoute = path.match(/^\/admin\/withdrawals\/(\d+)\/proof$/);
   if (proofRoute && (method === 'GET' || method === 'POST')) {

@@ -90,7 +90,7 @@ export function AdminCommissions() {
   return <>
     <PageHeader
       title="Commissions"
-      description="Shopify-verified developer commissions, refunds, and payout availability."
+      description="Commissions from admin-confirmed and Shopify-verified payments, refunds, and payout availability."
       action={<ExcelButton disabled={!filtered.length} onDownload={download}/>} 
     />
     <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -112,11 +112,11 @@ export function AdminCommissions() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1050px] text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr>
-              <th className="p-4">Developer</th><th>Billing date</th><th>Store / App</th><th>Shopify payment</th><th>Rate</th><th>Commission</th><th>Payout availability</th><th>Status</th>
+              <th className="p-4">Developer</th><th>Billing date</th><th>Store / App</th><th>Payment</th><th>Rate</th><th>Commission</th><th>Payout availability</th><th>Status</th>
             </tr></thead>
             <tbody>{rows.map(item => <tr className="border-t align-top" key={item.id}>
               <td className="p-4 font-medium">{item.developer.user.fullName}</td>
-              <td>{formatDate(item.billingTransaction.paidAt)}<p className="mt-1 text-xs text-slate-500">{item.billingTransaction.verificationSource}</p></td>
+              <td>{formatDate(item.billingTransaction.paidAt)}<p className="mt-1 text-xs text-slate-500">{item.billingTransaction.verificationSource === 'ADMIN_MANUAL' ? 'Admin verified' : item.billingTransaction.verificationSource}</p></td>
               <td><p className="font-medium">{item.billingTransaction.store.shopDomain}</p><p className="mt-1 text-xs text-slate-500">{item.billingTransaction.app.name} · {item.billingTransaction.subscription.planName || 'Paid plan'}</p></td>
               <td>{item.billingTransaction.amount} {item.currency}<p className="mt-1 text-xs text-slate-500">{item.billingTransaction.verificationStatus}{Number(item.billingTransaction.refundedAmount) > 0 ? ` · Refunded ${item.billingTransaction.refundedAmount}` : ''}</p></td>
               <td>{Number(item.percentage).toFixed(2)}%</td>
@@ -136,7 +136,7 @@ export function AdminCommissions() {
           <span className="text-slate-500">Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, filtered.length)} of {filtered.length}</span>
           <div className="flex items-center gap-2"><button className="btn-secondary" disabled={page === 1} onClick={() => setPage(value => value - 1)}>Previous</button><span>Page {page} of {pages}</span><button className="btn-secondary" disabled={page === pages} onClick={() => setPage(value => value + 1)}>Next</button></div>
         </div>
-      </> : <EmptyState title="No commissions found" text="Approved installations with Shopify-verified payments will appear here."/>}
+      </> : <EmptyState title="No commissions found" text="Confirm a payment in Installation Reviews to record a commission."/>}
     </div>
   </>;
 }

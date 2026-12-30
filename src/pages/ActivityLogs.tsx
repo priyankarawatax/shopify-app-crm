@@ -41,6 +41,7 @@ const actionLabels: Record<string, string> = {
   APP_CREATED: 'App created',
   APP_UPDATED: 'App updated',
   INSTALLATION_APPROVED: 'Installation approved',
+  INSTALLATION_PAYMENT_RECORDED: 'Installation payment recorded',
   INSTALLATION_REJECTED: 'Installation rejected',
   WITHDRAWAL_PAID: 'Withdrawal marked paid',
   WITHDRAWAL_PROOF_UPLOADED: 'Payment proof uploaded',

@@ -131,8 +131,8 @@ function InstalledApps() {
         <p className="font-semibold">How app approval and commission work</p>
         <ol className="mt-2 list-decimal space-y-1 pl-5 text-blue-900">
           <li>You submit the app installed on your registered store.</li>
-          <li>An administrator manually checks and approves the installation.</li>
-          <li>After approval, verified historical and future paid transactions become eligible for commission. Pending claims do not earn commission.</li>
+          <li>An administrator verifies the payment and approves the installation.</li>
+          <li>Commission appears when the payment is confirmed. Each renewal needs a confirmed payment.</li>
         </ol>
       </div>
 
