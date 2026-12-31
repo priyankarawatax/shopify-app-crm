@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { Pencil } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { api, ApiClientError } from '../lib/api';
-import { Badge, EmptyState, Modal, PageHeader, statusTone } from '../components/UI';
+import { EmptyState, Modal, PageHeader } from '../components/UI';
 import { ExcelButton } from '../components/ExcelButton';
 import { dateValue, downloadExcel } from '../lib/excel';
 
@@ -142,7 +142,6 @@ export function Stores() {
                     <th className="p-4">Store</th>
                     {admin && <th>Developer</th>}
                     <th>Submitted</th>
-                    {!admin && <th>Referral</th>}
                     <th>Apps &amp; active plans</th>
                   </tr>
                 </thead>
@@ -173,13 +172,6 @@ export function Stores() {
                         </td>
                       )}
                       <td>{new Date(store.createdAt).toLocaleDateString()}</td>
-                      {!admin && (
-                        <td>
-                          <Badge tone={statusTone(store.referral?.status || 'UNKNOWN') as never}>
-                            {store.referral?.status || 'UNKNOWN'}
-                          </Badge>
-                        </td>
-                      )}
                       <td className="min-w-56">
                         {store.installations?.length ? store.installations.map((installation) => {
                           const subscription = installation.subscriptions?.[0];
