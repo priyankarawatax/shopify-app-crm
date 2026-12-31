@@ -45,6 +45,8 @@ export function Stores() {
   const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 10, total: 0, pages: 0 });
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState('');
   const [editingStore, setEditingStore] = useState<StoreItem | null>(null);
   const [savingDomain, setSavingDomain] = useState(false);
   const [domainError, setDomainError] = useState('');
@@ -98,6 +100,9 @@ export function Stores() {
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (adding) return;
+    setAddError('');
+    setAdding(true);
     try {
       await api('/developer/stores', { method: 'POST', body: JSON.stringify(form) });
       toast.success('Store added and referral approved');
@@ -106,7 +111,11 @@ export function Stores() {
       setPage(1);
       await load(1);
     } catch (error) {
-      toast.error(error instanceof ApiClientError ? error.message : 'Unable to add store');
+      setAddError(error instanceof ApiClientError
+        ? error.details?.shopDomain?.[0] || error.message
+        : 'Unable to add store. Please try again.');
+    } finally {
+      setAdding(false);
     }
   };
   const download=async()=>{const all:StoreItem[]=[];for(let current=1;;current++){const response=await api<StoreResponse>(`/admin/stores?page=${current}&pageSize=50&search=${encodeURIComponent(search)}`);all.push(...response.items);if(current>=response.pagination.pages)break;}downloadExcel('shopify-stores','Shopify Stores',all.map(store=>({ID:store.id,'Store Name':store.displayName||'',Domain:store.shopDomain,Developer:store.developer?.user.fullName||'',Username:store.developer?.user.username||'',Submitted:dateValue(store.createdAt),'Referral Status':store.referral?.status||'UNKNOWN','Installed Apps':store.installations?.map(item=>item.app.name).join(', ')||'','Installation Count':store._count?.installations||0,Notes:store.notes||''})))};
@@ -133,7 +142,7 @@ export function Stores() {
                     <th className="p-4">Store</th>
                     {admin && <th>Developer</th>}
                     <th>Submitted</th>
-                    <th>Referral</th>
+                    {!admin && <th>Referral</th>}
                     <th>Apps &amp; active plans</th>
                   </tr>
                 </thead>
@@ -164,11 +173,13 @@ export function Stores() {
                         </td>
                       )}
                       <td>{new Date(store.createdAt).toLocaleDateString()}</td>
-                      <td>
-                        <Badge tone={statusTone(store.referral?.status || 'UNKNOWN') as never}>
-                          {store.referral?.status || 'UNKNOWN'}
-                        </Badge>
-                      </td>
+                      {!admin && (
+                        <td>
+                          <Badge tone={statusTone(store.referral?.status || 'UNKNOWN') as never}>
+                            {store.referral?.status || 'UNKNOWN'}
+                          </Badge>
+                        </td>
+                      )}
                       <td className="min-w-56">
                         {store.installations?.length ? store.installations.map((installation) => {
                           const subscription = installation.subscriptions?.[0];
@@ -282,7 +293,11 @@ export function Stores() {
       )}
 
       {open && (
-        <Modal title="Register Shopify store" onClose={() => setOpen(false)}>
+        <Modal title="Register Shopify store" onClose={() => {
+          if (adding) return;
+          setAddError('');
+          setOpen(false);
+        }}>
           <form className="space-y-4" onSubmit={create}>
             <label className="block">
               <span className="label">Shopify store domain</span>
@@ -290,9 +305,15 @@ export function Stores() {
                 className="field"
                 placeholder="your-store.myshopify.com"
                 value={form.shopDomain}
-                onChange={(event) => setForm({ ...form, shopDomain: event.target.value })}
+                disabled={adding}
+                aria-describedby={addError ? 'add-store-error' : undefined}
+                onChange={(event) => {
+                  setAddError('');
+                  setForm({ ...form, shopDomain: event.target.value });
+                }}
                 required
               />
+              {addError && <span id="add-store-error" role="alert" className="mt-2 block text-sm text-red-700">{addError}</span>}
               <span className="mt-1 block text-xs text-slate-500">Enter the permanent Shopify domain ending in <strong>.myshopify.com</strong>. Do not enter a custom storefront domain.</span>
             </label>
             <label className="block">
@@ -306,7 +327,7 @@ export function Stores() {
             <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
               The store is automatically attributed to your developer account. The same .myshopify.com domain cannot be claimed by another developer. Installation and subscription status are verified separately.
             </div>
-            <button className="btn-primary w-full">Submit store</button>
+            <button className="btn-primary w-full" disabled={adding}>{adding ? 'Adding store…' : 'Submit store'}</button>
           </form>
         </Modal>
       )}

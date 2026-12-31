@@ -227,9 +227,35 @@ async function handler(request: Request) {
   if (path === '/developer/stores' && method === 'GET') { await getAuth(request, ['DEVELOPER']);const u=new URL(request.url);const page=Math.max(1,Number(u.searchParams.get('page')||1));const pageSize=Math.min(50,Math.max(1,Number(u.searchParams.get('pageSize')||10)));const search=u.searchParams.get('search')?.trim();const where:Prisma.ShopifyStoreWhereInput={developerId:auth.user.developerProfile!.id,...(search?{OR:[{shopDomain:{contains:search}},{displayName:{contains:search}}]}:{})};const [items,total]=await Promise.all([prisma.shopifyStore.findMany({ where, include: { referral: true, installations: { include: { app: { select: { name: true, integrationStatus:true } }, subscriptions:{orderBy:{updatedAt:'desc'},take:1} } } }, orderBy: { createdAt: 'desc' },skip:(page-1)*pageSize,take:pageSize }),prisma.shopifyStore.count({where})]);return json({items,pagination:{page,pageSize,total,pages:Math.ceil(total/pageSize)}}); }
   if (path === '/developer/stores' && method === 'POST') {
     await getAuth(request, ['DEVELOPER']); const input = storeSchema.parse(await body(request)); let shopDomain: string; try { shopDomain = normalizeShopDomain(input.shopDomain); } catch (e) { throw new ApiError(422, (e as Error).message, 'INVALID_STORE_DOMAIN'); }
-    const claimed=await prisma.shopifyStore.findUnique({where:{shopDomain}});if(claimed){await audit(auth.user.id,'DUPLICATE_REFERRAL_CLAIM','ShopifyStore',claimed.id,request,{shopDomain,existingDeveloperId:claimed.developerId,claimingDeveloperId:auth.user.developerProfile!.id});throw new ApiError(409,'This store is already claimed. The attempt was flagged for administrator review.','STORE_ALREADY_CLAIMED');}
+    const developerId = auth.user.developerProfile!.id;
+    const checkAvailability = async () => {
+      const claimed = await prisma.shopifyStore.findUnique({
+        where: { shopDomain }, select: { id: true, developerId: true },
+      });
+      if (!claimed) return;
+      if (claimed.developerId === developerId) {
+        throw new ApiError(409, 'This store is already in your My Stores list.', 'STORE_ALREADY_ADDED');
+      }
+      await audit(auth.user.id, 'DUPLICATE_REFERRAL_CLAIM', 'ShopifyStore', claimed.id, request, {
+        shopDomain, existingDeveloperId: claimed.developerId, claimingDeveloperId: developerId,
+      });
+      throw new ApiError(409, 'Another developer has already registered this store. Check the Shopify domain or contact your admin if you believe this is a mistake.', 'STORE_ALREADY_CLAIMED');
+    };
+    await checkAvailability();
     const attributionEffectiveAt = new Date();
-    const item = await prisma.shopifyStore.create({ data: { shopDomain, displayName: input.displayName || null, notes: input.notes || null, developerId: auth.user.developerProfile!.id, referral: { create: { developerId: auth.user.developerProfile!.id, status: 'APPROVED', reviewedAt: attributionEffectiveAt, attributionEffectiveAt } } }, include: { referral: true } });
+    const item = await prisma.shopifyStore.create({
+      data: {
+        shopDomain, displayName: input.displayName || null, notes: input.notes || null, developerId,
+        referral: { create: { developerId, status: 'APPROVED', reviewedAt: attributionEffectiveAt, attributionEffectiveAt } },
+      },
+      include: { referral: true },
+    }).catch(async error => {
+      // A concurrent submission may have claimed the unique domain after the first check.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        await checkAvailability();
+      }
+      throw error;
+    });
     const pendingEvents=await prisma.integrationEvent.findMany({where:{shopDomain,status:'RECEIVED'},orderBy:{eventTimestamp:'asc'},take:100});for(const event of pendingEvents){const parsed=integrationEventSchema.safeParse(event.payload);if(parsed.success)await processIntegrationEvent(parsed.data,event.payload as object).catch(()=>undefined);}
     await audit(auth.user.id, 'STORE_REGISTERED', 'ShopifyStore', item.id, request, { shopDomain, autoApproved: true });
     if (item.referral) await audit(auth.user.id, 'REFERRAL_AUTO_APPROVED', 'Referral', item.referral.id, request, { shopDomain, developerId: auth.user.developerProfile!.id });

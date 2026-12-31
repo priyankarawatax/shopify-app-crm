@@ -20,6 +20,52 @@ const session = (role: string) => ({
   user: { id: 1n, role, status: 'ACTIVE' },
 });
 
+describe('developer store registration', () => {
+  const submit = () => handler(new Request('https://example.test/api/developer/stores', {
+    method: 'POST',
+    headers: { cookie: 'referral_crm_session=test', 'x-csrf-token': 'test-token' },
+    body: JSON.stringify({ shopDomain: 'https://40HVVR-J5.myshopify.com/admin' }),
+  }));
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    const developer = session('DEVELOPER');
+    vi.spyOn(prisma.session, 'findUnique').mockResolvedValue({
+      ...developer, user: { ...developer.user, developerProfile: { id: 7n } },
+    } as never);
+    vi.spyOn(prisma.shopifyStore, 'create').mockRejectedValue(new Prisma.PrismaClientKnownRequestError('Unique constraint', {
+      code: 'P2002', clientVersion: '6.19.0',
+    }));
+    vi.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as never);
+  });
+
+  it('blocks a domain registered to another developer without exposing their identity', async () => {
+    const lookup = vi.spyOn(prisma.shopifyStore, 'findUnique').mockResolvedValue({ id: 42n, developerId: 9n } as never);
+    const response = await submit();
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toContain('Another developer');
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ where: { shopDomain: newDomain } }));
+    expect(prisma.shopifyStore.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).toHaveBeenCalledOnce();
+  });
+
+  it('points the developer to My Stores when they already own the domain', async () => {
+    vi.spyOn(prisma.shopifyStore, 'findUnique').mockResolvedValue({ id: 42n, developerId: 7n } as never);
+    const response = await submit();
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.message).toContain('My Stores');
+    expect(prisma.shopifyStore.create).not.toHaveBeenCalled();
+  });
+
+  it('reports the same conflict if a concurrent submission wins the unique domain', async () => {
+    vi.spyOn(prisma.shopifyStore, 'findUnique').mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 42n, developerId: 9n } as never);
+    const response = await submit();
+    expect(response.status).toBe(409);
+    expect((await response.json()).error.code).toBe('STORE_ALREADY_CLAIMED');
+  });
+});
+
 describe('admin store domain correction', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
